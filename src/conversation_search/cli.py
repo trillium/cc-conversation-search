@@ -20,7 +20,7 @@ except PackageNotFoundError:
 
 # Configurable Claude command (default: 'claude')
 # Set CC_CONVERSATION_SEARCH_CMD env var to override (e.g., 'clauded' for alias)
-CLAUDE_CMD = os.environ.get('CC_CONVERSATION_SEARCH_CMD', 'claude')
+CLAUDE_CMD = os.environ.get("CC_CONVERSATION_SEARCH_CMD", "claude")
 
 
 def localize_timestamps(data: Any) -> Any:
@@ -31,15 +31,24 @@ def localize_timestamps(data: Any) -> Any:
         result = {}
         for key, value in data.items():
             # Convert timestamp fields from UTC to local
-            if key in ('timestamp', 'first_message_at', 'last_message_at', 'indexed_at'):
-                if isinstance(value, str) and value.endswith('Z'):
-                    dt_utc = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            if key in (
+                "timestamp",
+                "first_message_at",
+                "last_message_at",
+                "indexed_at",
+            ):
+                if isinstance(value, str) and value.endswith("Z"):
+                    dt_utc = datetime.fromisoformat(value.replace("Z", "+00:00"))
                     dt_local = dt_utc.astimezone()
                     result[key] = dt_local.isoformat()
                 else:
                     result[key] = value
             else:
-                result[key] = localize_timestamps(value) if isinstance(value, (dict, list)) else value
+                result[key] = (
+                    localize_timestamps(value)
+                    if isinstance(value, (dict, list))
+                    else value
+                )
         return result
     else:
         return data
@@ -132,7 +141,7 @@ def cmd_index(args):
 def cmd_search(args):
     """Search conversations"""
     # Auto-index before searching to ensure fresh data
-    if not getattr(args, 'no_index', False):
+    if not getattr(args, "no_index", False):
         indexer = ConversationIndexer(quiet=True)
         # Index at least as far back as search range, minimum 30 days
         days_to_index = max(args.days if args.days else 30, 30)
@@ -151,11 +160,14 @@ def cmd_search(args):
         results = search.search_conversations(
             query=args.query,
             days_back=args.days,
-            since=getattr(args, 'since', None),
-            until=getattr(args, 'until', None),
-            date=getattr(args, 'date', None),
+            since=getattr(args, "since", None),
+            until=getattr(args, "until", None),
+            date=getattr(args, "date", None),
             limit=args.limit,
-            project_path=args.project
+            project_path=args.project,
+            has_compaction=True if getattr(args, "has_compaction", False) else None,
+            before_compaction=getattr(args, "before_compaction", False),
+            after_compaction=getattr(args, "after_compaction", False),
         )
     except Exception as e:
         print(f"Error: {e}")
@@ -172,12 +184,12 @@ def cmd_search(args):
     print(f"🔍 Found {len(results)} matches for '{args.query}':\n")
 
     for result in results:
-        icon = "👤" if result['message_type'] == 'user' else "🤖"
-        timestamp = format_timestamp(result['timestamp'])
+        icon = "👤" if result["message_type"] == "user" else "🤖"
+        timestamp = format_timestamp(result["timestamp"])
 
         # Convert project_path hash to actual path
-        project_dir = result['project_path'].replace('-', '/')
-        if not project_dir.startswith('/'):
+        project_dir = result["project_path"].replace("-", "/")
+        if not project_dir.startswith("/"):
             project_dir = f"/{project_dir}"
 
         print(f"{icon}  {result['conversation_summary']}")
@@ -187,7 +199,7 @@ def cmd_search(args):
         print(f"   Message: {result['message_uuid']}")
 
         if args.content:
-            content = search.get_full_message_content(result['message_uuid'])
+            content = search.get_full_message_content(result["message_uuid"])
             if content:
                 print(f"\n   {content[:300]}...")
         else:
@@ -202,7 +214,7 @@ def cmd_search(args):
 def cmd_context(args):
     """Get context around a message"""
     # Auto-index recent conversations to ensure fresh data
-    if not getattr(args, 'no_index', False):
+    if not getattr(args, "no_index", False):
         indexer = ConversationIndexer(quiet=True)
         files = indexer.scan_conversations(days_back=30)
         if files:
@@ -215,10 +227,7 @@ def cmd_context(args):
 
     search = ConversationSearch()
 
-    result = search.get_conversation_context(
-        message_uuid=args.uuid,
-        depth=args.depth
-    )
+    result = search.get_conversation_context(message_uuid=args.uuid, depth=args.depth)
 
     if args.json:
         print(json.dumps(localize_timestamps(result), indent=2))
@@ -226,41 +235,41 @@ def cmd_context(args):
 
     print(f"Context for message: {args.uuid}\n")
 
-    if 'error' in result:
+    if "error" in result:
         print(f"Error: {result['error']}")
         return
 
     # Show parents
-    if result.get('ancestors'):
+    if result.get("ancestors"):
         print("📜 Parent messages:")
-        for msg in result['ancestors']:
-            icon = "👤" if msg.get('message_type') == 'user' else "🤖"
+        for msg in result["ancestors"]:
+            icon = "👤" if msg.get("message_type") == "user" else "🤖"
             print(f"  {icon} {msg.get('summary', 'No summary')}")
         print()
 
     # Show target message
-    if result.get('message'):
+    if result.get("message"):
         print("🎯 Target message:")
-        msg = result['message']
-        icon = "👤" if msg.get('message_type') == 'user' else "🤖"
-        if args.content and msg.get('full_content'):
+        msg = result["message"]
+        icon = "👤" if msg.get("message_type") == "user" else "🤖"
+        if args.content and msg.get("full_content"):
             print(f"  {icon} {msg['full_content']}")
         else:
             print(f"  {icon} {msg.get('summary', 'No summary')}")
         print()
 
     # Show children
-    if result.get('children'):
+    if result.get("children"):
         print("💬 Responses:")
-        for msg in result['children']:
-            icon = "👤" if msg.get('message_type') == 'user' else "🤖"
+        for msg in result["children"]:
+            icon = "👤" if msg.get("message_type") == "user" else "🤖"
             print(f"  {icon} {msg.get('summary', 'No summary')}")
 
 
 def cmd_list(args):
     """List recent conversations"""
     # Auto-index before listing to ensure fresh data
-    if not getattr(args, 'no_index', False):
+    if not getattr(args, "no_index", False):
         indexer = ConversationIndexer(quiet=True)
         days_to_index = max(args.days if args.days else 30, 30)
         files = indexer.scan_conversations(days_back=days_to_index)
@@ -276,10 +285,10 @@ def cmd_list(args):
 
     convs = search.list_recent_conversations(
         days_back=args.days,
-        since=getattr(args, 'since', None),
-        until=getattr(args, 'until', None),
-        date=getattr(args, 'date', None),
-        limit=args.limit
+        since=getattr(args, "since", None),
+        until=getattr(args, "until", None),
+        date=getattr(args, "date", None),
+        limit=args.limit,
     )
 
     if args.json:
@@ -293,7 +302,7 @@ def cmd_list(args):
     print(f"Recent conversations (last {args.days} days):\n")
 
     for conv in convs:
-        timestamp = format_timestamp(conv['last_message_at'])
+        timestamp = format_timestamp(conv["last_message_at"])
         print(f"[{timestamp}] {conv['conversation_summary']}")
         print(f"  {conv['message_count']} messages")
         print(f"  {conv['project_path']}")
@@ -313,21 +322,21 @@ def cmd_tree(args):
 
     print(f"Conversation tree: {args.session_id}\n")
 
-    if 'error' in tree:
+    if "error" in tree:
         print(f"Error: {tree['error']}")
         return
 
     # Simple tree visualization
     def print_tree(nodes, indent=0):
         for node in nodes:
-            icon = "👤" if node['message_type'] == 'user' else "🤖"
+            icon = "👤" if node["message_type"] == "user" else "🤖"
             prefix = "  " * indent
-            summary = node['summary'][:80]
+            summary = node["summary"][:80]
             print(f"{prefix}{icon} {summary}")
-            if node.get('children'):
-                print_tree(node['children'], indent + 1)
+            if node.get("children"):
+                print_tree(node["children"], indent + 1)
 
-    print_tree(tree['tree'])
+    print_tree(tree["tree"])
 
 
 def cmd_resume(args):
@@ -336,11 +345,14 @@ def cmd_resume(args):
 
     # Get message info
     cursor = search.conn.cursor()
-    cursor.execute("""
+    cursor.execute(
+        """
         SELECT m.session_id, m.project_path, m.timestamp, m.summary
         FROM messages m
         WHERE m.message_uuid = ?
-    """, (args.uuid,))
+    """,
+        (args.uuid,),
+    )
 
     result = cursor.fetchone()
 
@@ -348,87 +360,321 @@ def cmd_resume(args):
         print(f"Message not found: {args.uuid}")
         sys.exit(1)
 
-    session_id = result['session_id']
-    project_path = result['project_path']
+    session_id = result["session_id"]
+    project_path = result["project_path"]
 
     # Convert project_path hash back to actual path
-    project_dir = project_path.replace('-', '/')
-    if not project_dir.startswith('/'):
+    project_dir = project_path.replace("-", "/")
+    if not project_dir.startswith("/"):
         project_dir = f"/{project_dir}"
 
     print(f"cd {project_dir}")
     print(f"{CLAUDE_CMD} --resume {session_id}")
 
 
+def _strip_jsonl_entry(data: Dict) -> Dict:
+    """
+    Strip unnecessary metadata from raw JSONL entry for clean export.
+
+    Keeps: uuid, parentUuid, sessionId, timestamp, type, message
+    Removes: isSidechain, and other internal fields
+    """
+    return {
+        "uuid": data.get("uuid"),
+        "parentUuid": data.get("parentUuid"),
+        "sessionId": data.get("sessionId"),
+        "timestamp": data.get("timestamp"),
+        "type": data.get("type"),
+        "message": data.get("message"),
+    }
+
+
+def cmd_export(args):
+    """Export conversation search results to a file"""
+    # Auto-index before searching to ensure fresh data
+    if not getattr(args, "no_index", False):
+        indexer = ConversationIndexer(quiet=True)
+        days_to_index = max(args.days if args.days else 30, 30)
+        files = indexer.scan_conversations(days_back=days_to_index)
+        if files:
+            for conv_file in files:
+                try:
+                    indexer.index_conversation(conv_file, summarize=True)
+                except Exception:
+                    pass  # Silent failures for auto-indexing
+        indexer.close()
+
+    search = ConversationSearch()
+
+    results = search.search_conversations(
+        query=args.query,
+        days_back=args.days,
+        since=getattr(args, "since", None),
+        until=getattr(args, "until", None),
+        date=getattr(args, "date", None),
+        limit=args.limit,
+        project_path=args.project,
+    )
+
+    if not results:
+        print(f"No results found for: {args.query}", file=sys.stderr)
+        sys.exit(1)
+
+    # Determine output path
+    fmt = args.format
+    ext = "jsonl" if fmt in ("jsonl", "raw", "clean") else "md"
+    if args.output:
+        output_path = args.output
+    else:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        output_path = f"/tmp/cc-export-{timestamp}.{ext}"
+
+    if fmt in ("raw", "clean"):
+        # Collect matching UUIDs and group by source JSONL file
+        uuids = set(r["message_uuid"] for r in results)
+        files_to_scan = {}
+        for r in results:
+            conv_file = r["conversation_file"]
+            if conv_file not in files_to_scan:
+                files_to_scan[conv_file] = set()
+            files_to_scan[conv_file].add(r["message_uuid"])
+
+        # Scan source JSONL files and extract raw lines matching UUIDs
+        raw_lines = []
+        for jsonl_path, target_uuids in files_to_scan.items():
+            try:
+                with open(jsonl_path, "r") as src:
+                    for line in src:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            data = json.loads(line)
+                            if data.get("uuid") in target_uuids:
+                                raw_lines.append((data.get("timestamp", ""), data))
+                        except json.JSONDecodeError:
+                            continue
+            except FileNotFoundError:
+                print(f"Warning: source file not found: {jsonl_path}", file=sys.stderr)
+
+        # Sort by timestamp and write
+        raw_lines.sort(key=lambda x: x[0])
+        with open(output_path, "w") as f:
+            for _, data in raw_lines:
+                if fmt == "clean":
+                    data = _strip_jsonl_entry(data)
+                f.write(json.dumps(data) + "\n")
+    else:
+        # Fetch full content for all matching messages
+        uuids = [r["message_uuid"] for r in results]
+        messages = search.get_full_messages(uuids)
+
+        # Write output file
+        with open(output_path, "w") as f:
+            if fmt == "jsonl":
+                for msg in messages:
+                    f.write(
+                        json.dumps(
+                            {
+                                "message_uuid": msg["message_uuid"],
+                                "timestamp": msg["timestamp"],
+                                "message_type": msg["message_type"],
+                                "project_path": msg["project_path"],
+                                "full_content": msg["full_content"],
+                            }
+                        )
+                        + "\n"
+                    )
+            else:
+                now = datetime.now().strftime("%Y-%m-%d %H:%M")
+                f.write(f"# Conversation Export\n")
+                f.write(f'Query: "{args.query}" | Exported: {now}\n\n')
+                for msg in messages:
+                    role = "User" if msg["message_type"] == "user" else "Assistant"
+                    ts = format_timestamp(msg["timestamp"])
+                    f.write(f"---\n\n")
+                    f.write(f"## {role} — {ts}\n\n")
+                    f.write(f"{msg['full_content']}\n\n")
+
+    # Print only the path to stdout for piping
+    print(output_path)
+
+
 def main():
     parser = argparse.ArgumentParser(
-        prog='cc-conversation-search',
-        description='Find and resume Claude Code conversations using semantic search'
+        prog="cc-conversation-search",
+        description="Find and resume Claude Code conversations using semantic search",
     )
-    parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
 
-    subparsers = parser.add_subparsers(dest='command', help='Command to run')
+    subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
     # init command
-    init_parser = subparsers.add_parser('init', help='Initialize database and index')
-    init_parser.add_argument('--days', type=int, default=7, help='Days of history to index (default: 7)')
-    init_parser.add_argument('--no-extract', action='store_true', help='Skip smart extraction (store only raw content)')
-    init_parser.add_argument('--force', action='store_true', help='Reinitialize existing database')
-    init_parser.add_argument('--quiet', action='store_true', help='Minimal output')
+    init_parser = subparsers.add_parser("init", help="Initialize database and index")
+    init_parser.add_argument(
+        "--days", type=int, default=7, help="Days of history to index (default: 7)"
+    )
+    init_parser.add_argument(
+        "--no-extract",
+        action="store_true",
+        help="Skip smart extraction (store only raw content)",
+    )
+    init_parser.add_argument(
+        "--force", action="store_true", help="Reinitialize existing database"
+    )
+    init_parser.add_argument("--quiet", action="store_true", help="Minimal output")
     init_parser.set_defaults(func=cmd_init)
 
     # index command
-    index_parser = subparsers.add_parser('index', help='Index conversations (JIT - runs before search)')
-    index_parser.add_argument('--days', type=int, default=1, help='Days back to index (default: 1)')
-    index_parser.add_argument('--all', action='store_true', help='Index all conversations')
-    index_parser.add_argument('--no-extract', action='store_true', help='Skip smart extraction')
-    index_parser.add_argument('--quiet', action='store_true', help='Minimal output')
+    index_parser = subparsers.add_parser(
+        "index", help="Index conversations (JIT - runs before search)"
+    )
+    index_parser.add_argument(
+        "--days", type=int, default=1, help="Days back to index (default: 1)"
+    )
+    index_parser.add_argument(
+        "--all", action="store_true", help="Index all conversations"
+    )
+    index_parser.add_argument(
+        "--no-extract", action="store_true", help="Skip smart extraction"
+    )
+    index_parser.add_argument("--quiet", action="store_true", help="Minimal output")
     index_parser.set_defaults(func=cmd_index)
 
     # search command
-    search_parser = subparsers.add_parser('search', help='Search conversations')
-    search_parser.add_argument('query', help='Search query')
-    search_parser.add_argument('--days', type=int, help='Limit to last N days')
-    search_parser.add_argument('--since', help='Start date (YYYY-MM-DD, yesterday, today)')
-    search_parser.add_argument('--until', help='End date (YYYY-MM-DD, yesterday, today)')
-    search_parser.add_argument('--date', help='Specific date (YYYY-MM-DD, yesterday, today)')
-    search_parser.add_argument('--project', help='Filter by project path')
-    search_parser.add_argument('--limit', type=int, default=20, help='Max results (default: 20)')
-    search_parser.add_argument('--content', action='store_true', help='Show full content')
-    search_parser.add_argument('--json', action='store_true', help='Output as JSON')
-    search_parser.add_argument('--no-index', action='store_true', help='Skip auto-indexing (faster but may be stale)')
+    search_parser = subparsers.add_parser("search", help="Search conversations")
+    search_parser.add_argument("query", help="Search query")
+    search_parser.add_argument("--days", type=int, help="Limit to last N days")
+    search_parser.add_argument(
+        "--since", help="Start date (YYYY-MM-DD, yesterday, today)"
+    )
+    search_parser.add_argument(
+        "--until", help="End date (YYYY-MM-DD, yesterday, today)"
+    )
+    search_parser.add_argument(
+        "--date", help="Specific date (YYYY-MM-DD, yesterday, today)"
+    )
+    search_parser.add_argument("--project", help="Filter by project path")
+    search_parser.add_argument(
+        "--limit", type=int, default=20, help="Max results (default: 20)"
+    )
+    search_parser.add_argument(
+        "--content", action="store_true", help="Show full content"
+    )
+    search_parser.add_argument("--json", action="store_true", help="Output as JSON")
+    search_parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="Skip auto-indexing (faster but may be stale)",
+    )
+    search_parser.add_argument(
+        "--has-compaction",
+        action="store_true",
+        help="Only show compaction messages (session continuations)",
+    )
+    search_parser.add_argument(
+        "--before-compaction",
+        action="store_true",
+        help="Only show messages before first compaction in session",
+    )
+    search_parser.add_argument(
+        "--after-compaction",
+        action="store_true",
+        help="Only show messages after last compaction in session",
+    )
     search_parser.set_defaults(func=cmd_search)
 
     # context command
-    context_parser = subparsers.add_parser('context', help='Get context around a message')
-    context_parser.add_argument('uuid', help='Message UUID')
-    context_parser.add_argument('--depth', type=int, default=3, help='Parent depth (default: 3)')
-    context_parser.add_argument('--content', action='store_true', help='Show full content')
-    context_parser.add_argument('--json', action='store_true', help='Output as JSON')
-    context_parser.add_argument('--no-index', action='store_true', help='Skip auto-indexing (faster but may be stale)')
+    context_parser = subparsers.add_parser(
+        "context", help="Get context around a message"
+    )
+    context_parser.add_argument("uuid", help="Message UUID")
+    context_parser.add_argument(
+        "--depth", type=int, default=3, help="Parent depth (default: 3)"
+    )
+    context_parser.add_argument(
+        "--content", action="store_true", help="Show full content"
+    )
+    context_parser.add_argument("--json", action="store_true", help="Output as JSON")
+    context_parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="Skip auto-indexing (faster but may be stale)",
+    )
     context_parser.set_defaults(func=cmd_context)
 
     # list command
-    list_parser = subparsers.add_parser('list', help='List recent conversations')
-    list_parser.add_argument('--days', type=int, help='Days back (default: 7)')
-    list_parser.add_argument('--since', help='Start date (YYYY-MM-DD, yesterday, today)')
-    list_parser.add_argument('--until', help='End date (YYYY-MM-DD, yesterday, today)')
-    list_parser.add_argument('--date', help='Specific date (YYYY-MM-DD, yesterday, today)')
-    list_parser.add_argument('--limit', type=int, default=20, help='Max results (default: 20)')
-    list_parser.add_argument('--json', action='store_true', help='Output as JSON')
-    list_parser.add_argument('--no-index', action='store_true', help='Skip auto-indexing (faster but may be stale)')
+    list_parser = subparsers.add_parser("list", help="List recent conversations")
+    list_parser.add_argument("--days", type=int, help="Days back (default: 7)")
+    list_parser.add_argument(
+        "--since", help="Start date (YYYY-MM-DD, yesterday, today)"
+    )
+    list_parser.add_argument("--until", help="End date (YYYY-MM-DD, yesterday, today)")
+    list_parser.add_argument(
+        "--date", help="Specific date (YYYY-MM-DD, yesterday, today)"
+    )
+    list_parser.add_argument(
+        "--limit", type=int, default=20, help="Max results (default: 20)"
+    )
+    list_parser.add_argument("--json", action="store_true", help="Output as JSON")
+    list_parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="Skip auto-indexing (faster but may be stale)",
+    )
     list_parser.set_defaults(func=cmd_list)
 
     # tree command
-    tree_parser = subparsers.add_parser('tree', help='Show conversation tree')
-    tree_parser.add_argument('session_id', help='Session ID')
-    tree_parser.add_argument('--json', action='store_true', help='Output as JSON')
+    tree_parser = subparsers.add_parser("tree", help="Show conversation tree")
+    tree_parser.add_argument("session_id", help="Session ID")
+    tree_parser.add_argument("--json", action="store_true", help="Output as JSON")
     tree_parser.set_defaults(func=cmd_tree)
 
     # resume command
-    resume_parser = subparsers.add_parser('resume', help='Get session resumption commands')
-    resume_parser.add_argument('uuid', help='Message UUID')
+    resume_parser = subparsers.add_parser(
+        "resume", help="Get session resumption commands"
+    )
+    resume_parser.add_argument("uuid", help="Message UUID")
     resume_parser.set_defaults(func=cmd_resume)
+
+    # export command
+    export_parser = subparsers.add_parser(
+        "export", help="Export search results to a file for claude --prompt-file"
+    )
+    export_parser.add_argument("query", help="Search query")
+    export_parser.add_argument("--days", type=int, help="Limit to last N days")
+    export_parser.add_argument(
+        "--since", help="Start date (YYYY-MM-DD, yesterday, today)"
+    )
+    export_parser.add_argument(
+        "--until", help="End date (YYYY-MM-DD, yesterday, today)"
+    )
+    export_parser.add_argument(
+        "--date", help="Specific date (YYYY-MM-DD, yesterday, today)"
+    )
+    export_parser.add_argument("--project", help="Filter by project path")
+    export_parser.add_argument(
+        "--limit", type=int, default=50, help="Max results (default: 50)"
+    )
+    export_parser.add_argument(
+        "--format",
+        choices=["markdown", "jsonl", "raw", "clean"],
+        default="markdown",
+        help="Output format: markdown, jsonl (processed), raw (original JSONL lines), or clean (stripped JSONL)",
+    )
+    export_parser.add_argument(
+        "-o",
+        "--output",
+        help="Output file path (default: /tmp/cc-export-<timestamp>.<ext>)",
+    )
+    export_parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="Skip auto-indexing (faster but may be stale)",
+    )
+    export_parser.set_defaults(func=cmd_export)
 
     args = parser.parse_args()
 
@@ -452,5 +698,5 @@ def main():
         sys.exit(1)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

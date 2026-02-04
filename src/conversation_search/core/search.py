@@ -15,7 +15,9 @@ from conversation_search.core.summarization import MessageSummarizer
 from conversation_search.core.date_utils import build_date_filter
 
 
-def format_timestamp(iso_timestamp: str, include_date: bool = True, include_seconds: bool = False) -> str:
+def format_timestamp(
+    iso_timestamp: str, include_date: bool = True, include_seconds: bool = False
+) -> str:
     """
     Convert UTC ISO timestamp to local time for display.
 
@@ -27,19 +29,19 @@ def format_timestamp(iso_timestamp: str, include_date: bool = True, include_seco
     Returns:
         Formatted timestamp in local timezone
     """
-    dt_utc = datetime.fromisoformat(iso_timestamp.replace('Z', '+00:00'))
+    dt_utc = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
     dt_local = dt_utc.astimezone()
 
     if include_date:
         if include_seconds:
-            return dt_local.strftime('%Y-%m-%d %H:%M:%S')
+            return dt_local.strftime("%Y-%m-%d %H:%M:%S")
         else:
-            return dt_local.strftime('%Y-%m-%d %H:%M')
+            return dt_local.strftime("%Y-%m-%d %H:%M")
     else:
         if include_seconds:
-            return dt_local.strftime('%H:%M:%S')
+            return dt_local.strftime("%H:%M:%S")
         else:
-            return dt_local.strftime('%H:%M')
+            return dt_local.strftime("%H:%M")
 
 
 class ConversationSearch:
@@ -68,7 +70,10 @@ class ConversationSearch:
         date: Optional[str] = None,
         limit: int = 20,
         project_path: Optional[str] = None,
-        snippet_tokens: int = 128
+        snippet_tokens: int = 128,
+        has_compaction: Optional[bool] = None,
+        before_compaction: bool = False,
+        after_compaction: bool = False,
     ) -> List[Dict]:
         """
         Search conversations using full-text search on complete content
@@ -82,6 +87,9 @@ class ConversationSearch:
             limit: Maximum number of results
             project_path: Filter by project path
             snippet_tokens: Number of tokens to show around each match (default: 128)
+            has_compaction: Filter by compaction status (True/False/None for any)
+            before_compaction: Only show messages before the first compaction event in their session
+            after_compaction: Only show messages after the last compaction event in their session
 
         Returns:
             List of matching messages with context snippets
@@ -115,12 +123,12 @@ class ConversationSearch:
         else:
             # Sanitize query for FTS5
             fts_query = query
-            if not any(op in query for op in [' AND ', ' OR ', ' NOT ', '"']):
+            if not any(op in query for op in [" AND ", " OR ", " NOT ", '"']):
                 terms = query.split()
                 if len(terms) == 1:
-                    fts_query = f'{terms[0]}*'
+                    fts_query = f"{terms[0]}*"
                 else:
-                    fts_query = ' '.join(f'{term}*' for term in terms)
+                    fts_query = " ".join(f"{term}*" for term in terms)
 
             sql = """
                 SELECT
@@ -158,6 +166,25 @@ class ConversationSearch:
             sql += " AND m.project_path = ?"
             params.append(project_path)
 
+        # Compaction filtering
+        if has_compaction is not None:
+            sql += " AND m.is_compaction = ?"
+            params.append(1 if has_compaction else 0)
+
+        if before_compaction:
+            # Only messages that occur before any compaction in their session
+            sql += """ AND m.timestamp < (
+                SELECT MIN(timestamp) FROM messages m2 
+                WHERE m2.session_id = m.session_id AND m2.is_compaction = 1
+            )"""
+
+        if after_compaction:
+            # Only messages that occur after the last compaction in their session
+            sql += """ AND m.timestamp > (
+                SELECT MAX(timestamp) FROM messages m2 
+                WHERE m2.session_id = m.session_id AND m2.is_compaction = 1
+            )"""
+
         sql += " ORDER BY m.timestamp DESC LIMIT ?"
         params.append(limit)
 
@@ -167,7 +194,7 @@ class ConversationSearch:
             return [dict(row) for row in results]
         except (sqlite3.OperationalError, sqlite3.DatabaseError) as e:
             # Handle FTS corruption
-            if 'fts5: missing row' in str(e) and not self._fts_rebuilt:
+            if "fts5: missing row" in str(e) and not self._fts_rebuilt:
                 print("FTS index corruption detected, rebuilding...", file=sys.stderr)
                 self._rebuild_fts()
                 print("FTS index rebuilt, retrying search...", file=sys.stderr)
@@ -178,10 +205,7 @@ class ConversationSearch:
             raise
 
     def get_conversation_context(
-        self,
-        message_uuid: str,
-        depth: int = 3,
-        include_children: bool = False
+        self, message_uuid: str, depth: int = 3, include_children: bool = False
     ) -> Dict:
         """
         Get contextual messages around a specific message (progressive disclosure)
@@ -197,9 +221,12 @@ class ConversationSearch:
         cursor = self.conn.cursor()
 
         # Get the target message
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT * FROM messages WHERE message_uuid = ?
-        """, (message_uuid,))
+        """,
+            (message_uuid,),
+        )
         target = cursor.fetchone()
 
         if not target:
@@ -209,36 +236,45 @@ class ConversationSearch:
 
         # Get ancestors (walking up the tree)
         ancestors = []
-        current_uuid = target_dict['parent_uuid']
+        current_uuid = target_dict["parent_uuid"]
         levels = 0
 
         while current_uuid and levels < depth:
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT * FROM messages WHERE message_uuid = ?
-            """, (current_uuid,))
+            """,
+                (current_uuid,),
+            )
             parent = cursor.fetchone()
 
             if not parent:
                 break
 
             ancestors.insert(0, dict(parent))
-            current_uuid = parent['parent_uuid']
+            current_uuid = parent["parent_uuid"]
             levels += 1
 
         # Get children (branches from this message)
         children = []
         if include_children:
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT * FROM messages
                 WHERE parent_uuid = ?
                 ORDER BY timestamp ASC
-            """, (message_uuid,))
+            """,
+                (message_uuid,),
+            )
             children = [dict(row) for row in cursor.fetchall()]
 
         # Get conversation metadata
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT * FROM conversations WHERE session_id = ?
-        """, (target_dict['session_id'],))
+        """,
+            (target_dict["session_id"],),
+        )
         conversation = dict(cursor.fetchone())
 
         return {
@@ -246,7 +282,7 @@ class ConversationSearch:
             "ancestors": ancestors,
             "children": children,
             "conversation": conversation,
-            "context_depth": len(ancestors)
+            "context_depth": len(ancestors),
         }
 
     def get_conversation_tree(self, session_id: str) -> Dict:
@@ -259,17 +295,23 @@ class ConversationSearch:
         cursor = self.conn.cursor()
 
         # Get all messages
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT * FROM messages
             WHERE session_id = ?
             ORDER BY timestamp ASC
-        """, (session_id,))
+        """,
+            (session_id,),
+        )
         messages = [dict(row) for row in cursor.fetchall()]
 
         # Get conversation metadata
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT * FROM conversations WHERE session_id = ?
-        """, (session_id,))
+        """,
+            (session_id,),
+        )
         conversation = cursor.fetchone()
 
         if not conversation:
@@ -281,20 +323,20 @@ class ConversationSearch:
         return {
             "conversation": dict(conversation),
             "tree": tree,
-            "total_messages": len(messages)
+            "total_messages": len(messages),
         }
 
     def _build_tree(self, messages: List[Dict]) -> List[Dict]:
         """Build a tree structure from flat message list"""
         # Create a map of uuid -> message
-        msg_map = {m['message_uuid']: {**m, 'children': []} for m in messages}
+        msg_map = {m["message_uuid"]: {**m, "children": []} for m in messages}
 
         # Build the tree
         roots = []
         for msg in msg_map.values():
-            parent_uuid = msg.get('parent_uuid')
+            parent_uuid = msg.get("parent_uuid")
             if parent_uuid and parent_uuid in msg_map:
-                msg_map[parent_uuid]['children'].append(msg)
+                msg_map[parent_uuid]["children"].append(msg)
             else:
                 roots.append(msg)
 
@@ -307,7 +349,7 @@ class ConversationSearch:
         until: Optional[str] = None,
         date: Optional[str] = None,
         limit: int = 20,
-        project_path: Optional[str] = None
+        project_path: Optional[str] = None,
     ) -> List[Dict]:
         """
         List recent conversations
@@ -363,11 +405,14 @@ class ConversationSearch:
     def get_full_message_content(self, message_uuid: str) -> Optional[str]:
         """Get the full content of a message (not just summary)"""
         cursor = self.conn.cursor()
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT full_content FROM messages WHERE message_uuid = ?
-        """, (message_uuid,))
+        """,
+            (message_uuid,),
+        )
         result = cursor.fetchone()
-        return result['full_content'] if result else None
+        return result["full_content"] if result else None
 
     def get_full_messages(self, uuids: List[str]) -> List[Dict]:
         """Batch fetch full content for multiple messages. Supports UUID prefixes."""
@@ -380,22 +425,28 @@ class ConversationSearch:
         for uuid in uuids:
             # If it's a short UUID (8 chars), use prefix matching
             if len(uuid) <= 8:
-                cursor.execute("""
+                cursor.execute(
+                    """
                     SELECT message_uuid, full_content, timestamp, message_type,
                            project_path, summary
                     FROM messages
                     WHERE message_uuid LIKE ?
                     ORDER BY timestamp
                     LIMIT 1
-                """, (f"{uuid}%",))
+                """,
+                    (f"{uuid}%",),
+                )
             else:
                 # Full UUID
-                cursor.execute("""
+                cursor.execute(
+                    """
                     SELECT message_uuid, full_content, timestamp, message_type,
                            project_path, summary
                     FROM messages
                     WHERE message_uuid = ?
-                """, (uuid,))
+                """,
+                    (uuid,),
+                )
 
             row = cursor.fetchone()
             if row:
@@ -408,7 +459,7 @@ class ConversationSearch:
         days_back: int = 1,
         project_path: Optional[str] = None,
         max_conversations: int = 10,
-        max_messages_per_conv: int = 50
+        max_messages_per_conv: int = 50,
     ) -> str:
         """
         Load recent conversation context for Claude to read directly.
@@ -446,49 +497,60 @@ class ConversationSearch:
             return f"No conversations found in the last {days_back} day(s)."
 
         # Build output
-        lines = [f"# Conversations (last {days_back} day{'s' if days_back != 1 else ''})\n"]
+        lines = [
+            f"# Conversations (last {days_back} day{'s' if days_back != 1 else ''})\n"
+        ]
 
         for conv in conversations:
             # Get messages for this conversation
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT message_uuid, timestamp, message_type, summary,
                        is_sidechain, project_path, is_tool_noise
                 FROM messages
                 WHERE session_id = ? AND is_tool_noise = FALSE AND is_meta_conversation = FALSE
                 ORDER BY timestamp DESC
                 LIMIT ?
-            """, (conv['session_id'], max_messages_per_conv))
+            """,
+                (conv["session_id"], max_messages_per_conv),
+            )
 
             messages = [dict(row) for row in cursor.fetchall()]
             messages.reverse()  # Chronological order
 
             # Format conversation block
-            dt_utc = datetime.fromisoformat(conv['last_message_at'].replace('Z', '+00:00'))
+            dt_utc = datetime.fromisoformat(
+                conv["last_message_at"].replace("Z", "+00:00")
+            )
             dt_local = dt_utc.astimezone()
-            date_str = dt_local.strftime('%b-%d')
-            time_str = format_timestamp(conv['last_message_at'], include_date=False)
-            session_short = conv['session_id'][:8]
+            date_str = dt_local.strftime("%b-%d")
+            time_str = format_timestamp(conv["last_message_at"], include_date=False)
+            session_short = conv["session_id"][:8]
 
             lines.append(f"## [{session_short}] {conv['conversation_summary']}")
-            lines.append(f"**{conv['message_count']} msgs** | {conv['project_path']} | {date_str} {time_str}\n")
+            lines.append(
+                f"**{conv['message_count']} msgs** | {conv['project_path']} | {date_str} {time_str}\n"
+            )
 
             # Filter and format messages compactly
             # Skip tool use/result noise, only show actual conversational content
             for msg in messages:
-                summary = msg['summary'] or ""
+                summary = msg["summary"] or ""
 
                 # Skip tool-only messages (noise)
-                if (not summary or
-                    summary.startswith('[Tool') or
-                    summary == '[Tool result]' or
-                    summary.startswith('[Request interrupted') or
-                    len(summary.strip()) < 10):  # Skip very short/empty summaries
+                if (
+                    not summary
+                    or summary.startswith("[Tool")
+                    or summary == "[Tool result]"
+                    or summary.startswith("[Request interrupted")
+                    or len(summary.strip()) < 10
+                ):  # Skip very short/empty summaries
                     continue
 
-                msg_time = format_timestamp(msg['timestamp'], include_date=False)
-                icon = "👤" if msg['message_type'] == 'user' else "🤖"
-                branch = "🌿 " if msg['is_sidechain'] else ""
-                uuid_short = msg['message_uuid'][:8]
+                msg_time = format_timestamp(msg["timestamp"], include_date=False)
+                icon = "👤" if msg["message_type"] == "user" else "🤖"
+                branch = "🌿 " if msg["is_sidechain"] else ""
+                uuid_short = msg["message_uuid"][:8]
 
                 lines.append(f"{icon} {msg_time} `{uuid_short}` {branch}{summary}")
 
@@ -501,7 +563,9 @@ class ConversationSearch:
         cursor = self.conn.cursor()
 
         # Use FTS5 rebuild command - this is the proper way to rebuild content tables
-        cursor.execute("INSERT INTO message_content_fts(message_content_fts) VALUES('rebuild')")
+        cursor.execute(
+            "INSERT INTO message_content_fts(message_content_fts) VALUES('rebuild')"
+        )
 
         self.conn.commit()
         self._fts_rebuilt = True
@@ -512,7 +576,9 @@ class ConversationSearch:
 
         try:
             # FTS5 integrity check
-            cursor.execute("INSERT INTO message_content_fts(message_content_fts) VALUES('integrity-check')")
+            cursor.execute(
+                "INSERT INTO message_content_fts(message_content_fts) VALUES('integrity-check')"
+            )
             return True
         except sqlite3.Error:
             return False
@@ -524,18 +590,18 @@ class ConversationSearch:
 
 def format_message_for_display(msg: Dict, include_content: bool = False) -> str:
     """Format a message for human-readable display"""
-    time_str = format_timestamp(msg['timestamp'])
-    icon = "👤" if msg['message_type'] == 'user' else "🤖"
-    branch_marker = "🌿" if msg['is_sidechain'] else ""
+    time_str = format_timestamp(msg["timestamp"])
+    icon = "👤" if msg["message_type"] == "user" else "🤖"
+    branch_marker = "🌿" if msg["is_sidechain"] else ""
 
     lines = [
         f"{icon} {branch_marker} [{time_str}] {msg['project_path']}",
         f"   Summary: {msg['summary']}",
-        f"   UUID: {msg['message_uuid']}"
+        f"   UUID: {msg['message_uuid']}",
     ]
 
     if include_content:
-        content = msg.get('full_content', msg.get('summary', ''))
+        content = msg.get("full_content", msg.get("summary", ""))
         if len(content) > 500:
             content = content[:497] + "..."
         lines.append(f"   Content: {content}")
@@ -546,39 +612,68 @@ def format_message_for_display(msg: Dict, include_content: bool = False) -> str:
 def main():
     import argparse
 
-    parser = argparse.ArgumentParser(description='Search Claude Code conversations')
-    parser.add_argument('query', nargs='?', help='Search query (legacy keyword search)')
-    parser.add_argument('--days', type=int, default=7,
-                       help='Search last N days (default: 7)')
-    parser.add_argument('--limit', type=int, default=20,
-                       help='Maximum results (default: 20)')
-    parser.add_argument('--project', help='Filter by project path')
-    parser.add_argument('--context', metavar='UUID',
-                       help='Get context for a specific message UUID')
-    parser.add_argument('--depth', type=int, default=3,
-                       help='Context depth (default: 3)')
-    parser.add_argument('--tree', metavar='SESSION_ID',
-                       help='Show full conversation tree')
-    parser.add_argument('--list', action='store_true',
-                       help='List recent conversations')
-    parser.add_argument('--load', action='store_true',
-                       help='Load recent context for Claude to read (NEW: context-first mode)')
-    parser.add_argument('--full', metavar='UUID', nargs='+',
-                       help='Fetch full content for message UUIDs')
-    parser.add_argument('--summarize', metavar='N', type=int, nargs='?', const=-1,
-                       help='Summarize unsummarized messages (optionally limit to N messages)')
-    parser.add_argument('--inspect', metavar='N', type=int, nargs='?', const=10,
-                       help='Inspect last N messages with metadata (default: 10)')
-    parser.add_argument('--cleanup', action='store_true',
-                       help='Clean up: mark tool noise and remove summarizer conversations')
-    parser.add_argument('--force', action='store_true',
-                       help='Force re-summarization even if already summarized')
-    parser.add_argument('--content', action='store_true',
-                       help='Show full message content')
-    parser.add_argument('--json', action='store_true',
-                       help='Output as JSON')
-    parser.add_argument('--db', default='~/.conversation-search/index.db',
-                       help='Path to SQLite database')
+    parser = argparse.ArgumentParser(description="Search Claude Code conversations")
+    parser.add_argument("query", nargs="?", help="Search query (legacy keyword search)")
+    parser.add_argument(
+        "--days", type=int, default=7, help="Search last N days (default: 7)"
+    )
+    parser.add_argument(
+        "--limit", type=int, default=20, help="Maximum results (default: 20)"
+    )
+    parser.add_argument("--project", help="Filter by project path")
+    parser.add_argument(
+        "--context", metavar="UUID", help="Get context for a specific message UUID"
+    )
+    parser.add_argument(
+        "--depth", type=int, default=3, help="Context depth (default: 3)"
+    )
+    parser.add_argument(
+        "--tree", metavar="SESSION_ID", help="Show full conversation tree"
+    )
+    parser.add_argument("--list", action="store_true", help="List recent conversations")
+    parser.add_argument(
+        "--load",
+        action="store_true",
+        help="Load recent context for Claude to read (NEW: context-first mode)",
+    )
+    parser.add_argument(
+        "--full", metavar="UUID", nargs="+", help="Fetch full content for message UUIDs"
+    )
+    parser.add_argument(
+        "--summarize",
+        metavar="N",
+        type=int,
+        nargs="?",
+        const=-1,
+        help="Summarize unsummarized messages (optionally limit to N messages)",
+    )
+    parser.add_argument(
+        "--inspect",
+        metavar="N",
+        type=int,
+        nargs="?",
+        const=10,
+        help="Inspect last N messages with metadata (default: 10)",
+    )
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Clean up: mark tool noise and remove summarizer conversations",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Force re-summarization even if already summarized",
+    )
+    parser.add_argument(
+        "--content", action="store_true", help="Show full message content"
+    )
+    parser.add_argument("--json", action="store_true", help="Output as JSON")
+    parser.add_argument(
+        "--db",
+        default="~/.conversation-search/index.db",
+        help="Path to SQLite database",
+    )
 
     args = parser.parse_args()
 
@@ -587,7 +682,10 @@ def main():
     try:
         if args.cleanup:
             # Clean up database: mark tool noise and remove summarizer conversations
-            from conversation_search.core.summarization import MessageSummarizer, is_summarizer_conversation
+            from conversation_search.core.summarization import (
+                MessageSummarizer,
+                is_summarizer_conversation,
+            )
 
             print("🧹 Cleaning up database...")
             summarizer = MessageSummarizer(db_path=args.db)
@@ -595,13 +693,15 @@ def main():
 
             # Step 1: Mark tool noise
             print("\n1️⃣ Marking tool noise messages...")
-            cursor.execute("SELECT message_uuid, message_type, full_content as content FROM messages WHERE is_tool_noise = FALSE AND is_meta_conversation = FALSE")
+            cursor.execute(
+                "SELECT message_uuid, message_type, full_content as content FROM messages WHERE is_tool_noise = FALSE AND is_meta_conversation = FALSE"
+            )
             messages = [dict(row) for row in cursor.fetchall()]
 
             tool_noise_uuids = []
             for msg in messages:
                 if summarizer.is_tool_noise(msg):
-                    tool_noise_uuids.append(msg['message_uuid'])
+                    tool_noise_uuids.append(msg["message_uuid"])
 
             if tool_noise_uuids:
                 summarizer.mark_tool_noise(tool_noise_uuids)
@@ -619,18 +719,19 @@ def main():
 
             summarizer_sessions = []
             for conv in conversations:
-                conv_file = Path(conv['conversation_file'])
+                conv_file = Path(conv["conversation_file"])
                 if not conv_file.exists():
                     continue
 
                 # Read messages from this conversation
                 try:
                     from indexer import ConversationIndexer
+
                     indexer = ConversationIndexer(db_path=args.db)
                     _, messages = indexer.parse_conversation_file(conv_file)
 
                     if is_summarizer_conversation(conv_file, messages):
-                        summarizer_sessions.append(conv['session_id'])
+                        summarizer_sessions.append(conv["session_id"])
                         print(f"   Found summarizer conversation: {conv_file.name}")
                 except Exception as e:
                     continue
@@ -638,11 +739,17 @@ def main():
             if summarizer_sessions:
                 # Delete summarizer conversations
                 for session_id in summarizer_sessions:
-                    cursor.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-                    cursor.execute("DELETE FROM conversations WHERE session_id = ?", (session_id,))
+                    cursor.execute(
+                        "DELETE FROM messages WHERE session_id = ?", (session_id,)
+                    )
+                    cursor.execute(
+                        "DELETE FROM conversations WHERE session_id = ?", (session_id,)
+                    )
 
                 search.conn.commit()
-                print(f"   ✓ Removed {len(summarizer_sessions)} summarizer conversations")
+                print(
+                    f"   ✓ Removed {len(summarizer_sessions)} summarizer conversations"
+                )
             else:
                 print(f"   ✓ No summarizer conversations found")
 
@@ -658,8 +765,12 @@ def main():
             summarized_count = cursor.fetchone()[0]
 
             print(f"   Total messages: {total_messages}")
-            print(f"   Tool noise: {tool_noise_count} ({100*tool_noise_count/total_messages:.1f}%)")
-            print(f"   Summarized: {summarized_count} ({100*summarized_count/total_messages:.1f}%)")
+            print(
+                f"   Tool noise: {tool_noise_count} ({100 * tool_noise_count / total_messages:.1f}%)"
+            )
+            print(
+                f"   Summarized: {summarized_count} ({100 * summarized_count / total_messages:.1f}%)"
+            )
             print("\n✓ Cleanup complete!")
 
         elif args.inspect is not None:
@@ -685,7 +796,9 @@ def main():
             if args.days:
                 cutoff = (datetime.now() - timedelta(days=args.days)).isoformat()
                 sql += " WHERE timestamp >= ?"
-                cursor.execute(sql + " ORDER BY timestamp DESC LIMIT ?", (cutoff, limit))
+                cursor.execute(
+                    sql + " ORDER BY timestamp DESC LIMIT ?", (cutoff, limit)
+                )
             else:
                 cursor.execute(sql + " ORDER BY timestamp DESC LIMIT ?", (limit,))
 
@@ -697,41 +810,51 @@ def main():
                 return
 
             # Print header
-            print("\n" + "="*155)
-            print(f"{'Time':<8} {'UUID':<10} {'Type':<4} {'Sum':<4} {'Noise':<5} {'Method':<8} {'Summary':<50} {'Content Preview':<40}")
-            print("="*155)
+            print("\n" + "=" * 155)
+            print(
+                f"{'Time':<8} {'UUID':<10} {'Type':<4} {'Sum':<4} {'Noise':<5} {'Method':<8} {'Summary':<50} {'Content Preview':<40}"
+            )
+            print("=" * 155)
 
             # Print messages
             for msg in messages:
                 # Format timestamp
-                time_str = format_timestamp(msg['timestamp'], include_date=False, include_seconds=True)
-                uuid_short = msg['message_uuid'][:8]
-                msg_type = "👤" if msg['message_type'] == 'user' else "🤖"
-                is_sum = "✓" if msg['is_summarized'] else "✗"
-                is_noise = "🔇" if msg['is_tool_noise'] else ""
+                time_str = format_timestamp(
+                    msg["timestamp"], include_date=False, include_seconds=True
+                )
+                uuid_short = msg["message_uuid"][:8]
+                msg_type = "👤" if msg["message_type"] == "user" else "🤖"
+                is_sum = "✓" if msg["is_summarized"] else "✗"
+                is_noise = "🔇" if msg["is_tool_noise"] else ""
 
-                method = msg['summary_method'] or 'none'
+                method = msg["summary_method"] or "none"
                 method_short = {
-                    'ai_generated': 'ai',
-                    'truncation': 'trunc',
-                    'too_short': 'short',
-                    'none': '-'
+                    "ai_generated": "ai",
+                    "truncation": "trunc",
+                    "too_short": "short",
+                    "none": "-",
                 }.get(method, method[:8])
 
-                summary = (msg['summary'] or '')[:50]
-                content = (msg['content_preview'] or '').replace('\n', ' ')[:40]
+                summary = (msg["summary"] or "")[:50]
+                content = (msg["content_preview"] or "").replace("\n", " ")[:40]
 
-                print(f"{time_str:<8} {uuid_short:<10} {msg_type:<4} {is_sum:<4} {is_noise:<5} {method_short:<8} {summary:<50} {content:<40}")
+                print(
+                    f"{time_str:<8} {uuid_short:<10} {msg_type:<4} {is_sum:<4} {is_noise:<5} {method_short:<8} {summary:<50} {content:<40}"
+                )
 
-            print("="*155)
+            print("=" * 155)
             print(f"\nShowing {len(messages)} messages")
 
             # Stats
-            summarized = sum(1 for m in messages if m['is_summarized'])
-            ai_generated = sum(1 for m in messages if m['summary_method'] == 'ai_generated')
-            tool_noise = sum(1 for m in messages if m['is_tool_noise'])
+            summarized = sum(1 for m in messages if m["is_summarized"])
+            ai_generated = sum(
+                1 for m in messages if m["summary_method"] == "ai_generated"
+            )
+            tool_noise = sum(1 for m in messages if m["is_tool_noise"])
 
-            print(f"Stats: {summarized}/{len(messages)} summarized | {ai_generated} AI-generated | {tool_noise} tool noise\n")
+            print(
+                f"Stats: {summarized}/{len(messages)} summarized | {ai_generated} AI-generated | {tool_noise} tool noise\n"
+            )
 
         elif args.summarize is not None:
             # Retroactive batch summarization
@@ -768,7 +891,7 @@ def main():
 
             # Limit if specified
             if args.summarize > 0:
-                messages = messages[:args.summarize]
+                messages = messages[: args.summarize]
 
             if not messages:
                 print("✓ No messages need summarization")
@@ -784,10 +907,10 @@ def main():
             for msg in messages:
                 should_summarize, reason = summarizer.needs_summarization(msg)
 
-                if reason == 'tool_noise':
-                    tool_noise_uuids.append(msg['uuid'])
-                elif reason == 'too_short':
-                    too_short_uuids.append(msg['uuid'])
+                if reason == "tool_noise":
+                    tool_noise_uuids.append(msg["uuid"])
+                elif reason == "too_short":
+                    too_short_uuids.append(msg["uuid"])
                 elif should_summarize or args.force:
                     needs_summary.append(msg)
 
@@ -807,11 +930,13 @@ def main():
                 total_updated = 0
 
                 for i in range(0, len(needs_summary), batch_size):
-                    batch = needs_summary[i:i+batch_size]
-                    batch_num = i//batch_size + 1
-                    total_batches = (len(needs_summary)-1)//batch_size + 1
+                    batch = needs_summary[i : i + batch_size]
+                    batch_num = i // batch_size + 1
+                    total_batches = (len(needs_summary) - 1) // batch_size + 1
 
-                    print(f"  Processing batch {batch_num}/{total_batches} ({len(batch)} messages)...")
+                    print(
+                        f"  Processing batch {batch_num}/{total_batches} ({len(batch)} messages)..."
+                    )
 
                     summaries = summarizer.summarize_batch(batch)
                     if summaries:
@@ -821,15 +946,16 @@ def main():
                     else:
                         print(f"    ✗ No summaries generated")
 
-                print(f"\n✓ Summarization complete! Updated {total_updated}/{len(needs_summary)} messages")
+                print(
+                    f"\n✓ Summarization complete! Updated {total_updated}/{len(needs_summary)} messages"
+                )
             else:
                 print("✓ All messages already summarized")
 
         elif args.load:
             # NEW: Context-first mode
             context = search.load_context(
-                days_back=args.days,
-                project_path=args.project
+                days_back=args.days, project_path=args.project
             )
             print(context)
 
@@ -840,31 +966,32 @@ def main():
                 print(json.dumps(messages, indent=2))
             else:
                 for msg in messages:
-                    time_str = format_timestamp(msg['timestamp'])
-                    icon = "👤" if msg['message_type'] == 'user' else "🤖"
+                    time_str = format_timestamp(msg["timestamp"])
+                    icon = "👤" if msg["message_type"] == "user" else "🤖"
                     print(f"\n{icon} [{time_str}] {msg['project_path']}")
                     print(f"UUID: {msg['message_uuid']}")
                     print(f"Summary: {msg['summary']}\n")
                     print("--- Full Content ---")
-                    content = msg['full_content']
+                    content = msg["full_content"]
                     if len(content) > 5000 and not args.content:
-                        print(content[:5000] + f"\n\n... (truncated, {len(content)} chars total)")
+                        print(
+                            content[:5000]
+                            + f"\n\n... (truncated, {len(content)} chars total)"
+                        )
                     else:
                         print(content)
                     print("-" * 50)
 
         elif args.list:
             results = search.list_recent_conversations(
-                days_back=args.days,
-                limit=args.limit,
-                project_path=args.project
+                days_back=args.days, limit=args.limit, project_path=args.project
             )
             if args.json:
                 print(json.dumps(results, indent=2))
             else:
                 print(f"\n📚 Recent conversations (last {args.days} days):\n")
                 for conv in results:
-                    time_str = format_timestamp(conv['last_message_at'])
+                    time_str = format_timestamp(conv["last_message_at"])
                     print(f"[{time_str}] {conv['conversation_summary']}")
                     print(f"  {conv['message_count']} messages")
                     print(f"  {conv['project_path']}")
@@ -873,33 +1000,35 @@ def main():
 
         elif args.context:
             context = search.get_conversation_context(
-                args.context,
-                depth=args.depth,
-                include_children=True
+                args.context, depth=args.depth, include_children=True
             )
             if args.json:
                 print(json.dumps(context, indent=2))
             else:
-                if 'error' in context:
+                if "error" in context:
                     print(f"❌ {context['error']}")
                 else:
                     print(f"\n📍 Context for message {args.context}\n")
-                    print(f"Conversation: {context['conversation']['conversation_summary']}")
+                    print(
+                        f"Conversation: {context['conversation']['conversation_summary']}"
+                    )
                     print(f"Project: {context['conversation']['project_path']}\n")
 
-                    if context['ancestors']:
-                        print(f"⬆️  Ancestors ({len(context['ancestors'])} levels up):\n")
-                        for ancestor in context['ancestors']:
+                    if context["ancestors"]:
+                        print(
+                            f"⬆️  Ancestors ({len(context['ancestors'])} levels up):\n"
+                        )
+                        for ancestor in context["ancestors"]:
                             print(format_message_for_display(ancestor, args.content))
                             print()
 
                     print(f"🎯 Target Message:\n")
-                    print(format_message_for_display(context['message'], args.content))
+                    print(format_message_for_display(context["message"], args.content))
                     print()
 
-                    if context['children']:
+                    if context["children"]:
                         print(f"⬇️  Children ({len(context['children'])} branches):\n")
-                        for child in context['children']:
+                        for child in context["children"]:
                             print(format_message_for_display(child, args.content))
                             print()
 
@@ -908,10 +1037,12 @@ def main():
             if args.json:
                 print(json.dumps(tree_data, indent=2))
             else:
-                if 'error' in tree_data:
+                if "error" in tree_data:
                     print(f"❌ {tree_data['error']}")
                 else:
-                    print(f"\n🌳 Conversation Tree: {tree_data['conversation']['conversation_summary']}\n")
+                    print(
+                        f"\n🌳 Conversation Tree: {tree_data['conversation']['conversation_summary']}\n"
+                    )
                     print(f"Project: {tree_data['conversation']['project_path']}")
                     print(f"Total messages: {tree_data['total_messages']}\n")
                     # TODO: Implement nice tree visualization
@@ -921,7 +1052,7 @@ def main():
                 query=args.query,
                 days_back=args.days,
                 limit=args.limit,
-                project_path=args.project
+                project_path=args.project,
             )
 
             if args.json:
@@ -940,5 +1071,5 @@ def main():
         search.close()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

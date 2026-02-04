@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS messages (
     is_summarized BOOLEAN DEFAULT FALSE,
     is_tool_noise BOOLEAN DEFAULT FALSE,
     is_meta_conversation BOOLEAN DEFAULT FALSE,
+    is_compaction BOOLEAN DEFAULT FALSE,  -- Message that signals conversation continuation after compaction
     summary_method TEXT CHECK(summary_method IN ('truncation', 'ai_generated', 'too_short', NULL)),
 
     -- Indexing
@@ -45,6 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_project_path ON messages(project_path);
 CREATE INDEX IF NOT EXISTS idx_is_summarized ON messages(is_summarized);
 CREATE INDEX IF NOT EXISTS idx_is_tool_noise ON messages(is_tool_noise);
 CREATE INDEX IF NOT EXISTS idx_is_meta_conversation ON messages(is_meta_conversation);
+-- idx_is_compaction created in migration (see indexer.py _init_db)
 
 -- Full-text search on complete content
 CREATE VIRTUAL TABLE IF NOT EXISTS message_content_fts USING fts5(

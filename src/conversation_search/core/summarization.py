@@ -27,18 +27,18 @@ class MessageSummarizer:
         - Common read/search operations
         - Very short assistant acknowledgments
         """
-        content = message['content']
-        msg_type = message['message_type']
+        content = message["content"]
+        msg_type = message["message_type"]
 
         # Pure tool noise - ONLY tool markers, no substantial content
         # Don't use this check, rely on the pattern matching below instead
 
         # Tool results are always noise
-        if content.strip() == '[Tool result]':
+        if content.strip() == "[Tool result]":
             return True
 
         # Request interrupted messages
-        if '[Request interrupted' in content:
+        if "[Request interrupted" in content:
             return True
 
         # Empty or whitespace-only content
@@ -51,12 +51,12 @@ class MessageSummarizer:
 
         # Common noise patterns with substantial text check
         noise_patterns = [
-            '[Tool: Read]',
-            '[Tool: Glob]',
-            '[Tool: LS]',
-            '[Tool: Grep]',
-            '[Tool result]',
-            '[Request interrupted]',
+            "[Tool: Read]",
+            "[Tool: Glob]",
+            "[Tool: LS]",
+            "[Tool: Grep]",
+            "[Tool result]",
+            "[Request interrupted]",
         ]
 
         if any(pattern in content for pattern in noise_patterns):
@@ -64,7 +64,7 @@ class MessageSummarizer:
             # Remove all tool markers and check remaining text
             text_without_tools = content
             for pattern in noise_patterns:
-                text_without_tools = text_without_tools.replace(pattern, '')
+                text_without_tools = text_without_tools.replace(pattern, "")
             text_without_tools = text_without_tools.strip()
 
             if len(text_without_tools) > 100:
@@ -72,11 +72,18 @@ class MessageSummarizer:
             return True
 
         # Assistant messages that are just acknowledging tool use
-        if msg_type == 'assistant' and len(content) < 150:
-            if any(phrase in content.lower() for phrase in [
-                'let me read', 'let me check', 'let me search',
-                "i'll look at", 'looking at', 'checking'
-            ]):
+        if msg_type == "assistant" and len(content) < 150:
+            if any(
+                phrase in content.lower()
+                for phrase in [
+                    "let me read",
+                    "let me check",
+                    "let me search",
+                    "i'll look at",
+                    "looking at",
+                    "checking",
+                ]
+            ):
                 return True
 
         return False
@@ -89,21 +96,21 @@ class MessageSummarizer:
         - User messages: index full content (they're concise, avg 3.5K chars)
         - Assistant messages: first 500 + last 200 chars + tool usage
         """
-        content = message['content']
-        msg_type = message['message_type']
+        content = message["content"]
+        msg_type = message["message_type"]
 
         # User messages: usually concise, index full content
-        if msg_type == 'user':
+        if msg_type == "user":
             return content  # Avg 3.5K chars, important info upfront
 
         # Assistant messages: verbose, extract strategically
-        lines = content.split('\n')
+        lines = content.split("\n")
 
         # Take first 500 chars
         first_part = content[:500] if len(content) > 500 else content
 
         # Extract tool mentions (important markers)
-        tools = re.findall(r'\[Tool:\s*(\w+)\]', content)
+        tools = re.findall(r"\[Tool:\s*(\w+)\]", content)
         tool_summary = f"\nTools used: {', '.join(set(tools))}" if tools else ""
 
         # Last 200 chars often have conclusion
@@ -126,14 +133,14 @@ class MessageSummarizer:
         """
         # Tool noise (check first, regardless of length)
         if self.is_tool_noise(message):
-            return False, 'tool_noise'
+            return False, "tool_noise"
 
         # Too short
-        if len(message['content']) < 50:
-            return False, 'too_short'
+        if len(message["content"]) < 50:
+            return False, "too_short"
 
         # Everything else gets smart extraction
-        return True, 'extract'
+        return True, "extract"
 
     def extract_batch(self, messages: List[Dict]) -> List[Dict]:
         """
@@ -147,15 +154,17 @@ class MessageSummarizer:
         extractions = []
         for message in messages:
             extracted_text = self.get_searchable_text(message)
-            extractions.append({
-                'uuid': message['uuid'],
-                'summary': extracted_text,
-                'message_type': message['message_type']
-            })
+            extractions.append(
+                {
+                    "uuid": message["uuid"],
+                    "summary": extracted_text,
+                    "message_type": message["message_type"],
+                }
+            )
 
         return extractions
 
-    def update_database(self, summaries: List[Dict], method: str = 'smart_extraction'):
+    def update_database(self, summaries: List[Dict], method: str = "smart_extraction"):
         """Update database with extracted searchable text"""
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.execute("PRAGMA journal_mode=WAL")
@@ -165,17 +174,20 @@ class MessageSummarizer:
         updated = 0
         try:
             for summary_data in summaries:
-                uuid = summary_data.get('uuid')
-                summary = summary_data.get('summary')
+                uuid = summary_data.get("uuid")
+                summary = summary_data.get("summary")
 
                 if not uuid or not summary:
                     continue
 
-                cursor.execute("""
+                cursor.execute(
+                    """
                     UPDATE messages
                     SET summary = ?, is_summarized = TRUE, summary_method = ?
                     WHERE message_uuid = ?
-                """, (summary, method, uuid))
+                """,
+                    (summary, method, uuid),
+                )
 
                 if cursor.rowcount > 0:
                     updated += 1
@@ -201,12 +213,15 @@ class MessageSummarizer:
         cursor = conn.cursor()
 
         try:
-            placeholders = ','.join('?' * len(message_uuids))
-            cursor.execute(f"""
+            placeholders = ",".join("?" * len(message_uuids))
+            cursor.execute(
+                f"""
                 UPDATE messages
                 SET is_tool_noise = TRUE, summary_method = 'too_short'
                 WHERE message_uuid IN ({placeholders})
-            """, message_uuids)
+            """,
+                message_uuids,
+            )
             conn.commit()
         except sqlite3.Error as e:
             conn.rollback()
@@ -226,12 +241,15 @@ class MessageSummarizer:
         cursor = conn.cursor()
 
         try:
-            placeholders = ','.join('?' * len(message_uuids))
-            cursor.execute(f"""
+            placeholders = ",".join("?" * len(message_uuids))
+            cursor.execute(
+                f"""
                 UPDATE messages
                 SET is_summarized = TRUE, summary_method = 'too_short'
                 WHERE message_uuid IN ({placeholders})
-            """, message_uuids)
+            """,
+                message_uuids,
+            )
             conn.commit()
         except sqlite3.Error as e:
             conn.rollback()
@@ -255,60 +273,60 @@ def message_uses_conversation_search(message: Dict) -> bool:
         True if message uses conversation-search, False otherwise
     """
     # Only assistant messages can use tools
-    if message.get('message_type') != 'assistant':
+    if message.get("message_type") != "assistant":
         return False
 
-    content = message.get('content', '')
+    content = message.get("content", "")
     content_lower = content.lower()
 
     # Pattern 1: Bash tool + cc-conversation-search command
     # This means Claude RAN the command via Bash
-    if '[Tool: Bash]' in content and 'cc-conversation-search' in content:
+    if "[Tool: Bash]" in content and "cc-conversation-search" in content:
         return True
 
     # Pattern 2: Direct cc-conversation-search command usage
     # Multiple patterns to catch various invocation styles
-    if 'cc-conversation-search' in content:
+    if "cc-conversation-search" in content:
         cmd_patterns = [
             # Direct subcommand: cc-conversation-search search
-            r'cc-conversation-search\s+(search|list|index|tree|context|resume)',
+            r"cc-conversation-search\s+(search|list|index|tree|context|resume)",
             # Flags before subcommand: cc-conversation-search --json search
-            r'cc-conversation-search\s+--\w+\s+(search|list|index|tree|context|resume)',
+            r"cc-conversation-search\s+--\w+\s+(search|list|index|tree|context|resume)",
             # Version/help flags: cc-conversation-search --help
-            r'cc-conversation-search\s+(--help|--version|-h|-v)',
+            r"cc-conversation-search\s+(--help|--version|-h|-v)",
         ]
         for pattern in cmd_patterns:
             if re.search(pattern, content):
                 return True
 
     # Pattern 3: Tool upgrade commands
-    if re.search(r'uv\s+tool\s+upgrade\s+cc-conversation-search', content):
+    if re.search(r"uv\s+tool\s+upgrade\s+cc-conversation-search", content):
         return True
-    if re.search(r'pip\s+install\s+--upgrade\s+cc-conversation-search', content):
+    if re.search(r"pip\s+install\s+--upgrade\s+cc-conversation-search", content):
         return True
 
     # Pattern 4: Command existence checks
-    if re.search(r'command\s+-v\s+cc-conversation-search', content):
+    if re.search(r"command\s+-v\s+cc-conversation-search", content):
         return True
-    if re.search(r'which\s+cc-conversation-search', content):
+    if re.search(r"which\s+cc-conversation-search", content):
         return True
 
     # Pattern 5: Skill activation markers (actual usage, not discussion)
-    if 'conversation-search skill is loading' in content_lower:
+    if "conversation-search skill is loading" in content_lower:
         return True
-    if 'conversation-search skill is running' in content_lower:
+    if "conversation-search skill is running" in content_lower:
         return True
 
     # Pattern 6: The quoted skill name with activation verbs (more specific than before)
     if '"conversation-search"' in content_lower:
-        activation_verbs = ['loading', 'running', 'is active', 'activated']
+        activation_verbs = ["loading", "running", "is active", "activated"]
         if any(verb in content_lower for verb in activation_verbs):
             return True
 
     # Pattern 7: Skill allowed tools marker (with proximity check)
-    if 'allowed 1 tools for this command' in content_lower:
-        marker_pos = content_lower.find('allowed 1 tools')
-        search_pos = content_lower.find('conversation-search')
+    if "allowed 1 tools for this command" in content_lower:
+        marker_pos = content_lower.find("allowed 1 tools")
+        search_pos = content_lower.find("conversation-search")
         if search_pos != -1 and abs(marker_pos - search_pos) < 100:
             return True
 
@@ -329,22 +347,43 @@ def is_summarizer_conversation(conv_file: Path, messages: List[Dict]) -> bool:
         return False
 
     # Check first user message for summarization patterns
-    first_user = next((m for m in messages if m['message_type'] == 'user'), None)
+    first_user = next((m for m in messages if m["message_type"] == "user"), None)
     if not first_user:
         return False
 
-    content = first_user['content'].lower()
+    content = first_user["content"].lower()
 
     # Summarization keywords
     indicators = [
-        'summarize this',
-        'create a 1-2 sentence summary',
-        'generate concise summaries',
-        'max 150 characters',
-        'for each message',
-        'json output:',
-        'brief summary here',
-        'messages to summarize:',
+        "summarize this",
+        "create a 1-2 sentence summary",
+        "generate concise summaries",
+        "max 150 characters",
+        "for each message",
+        "json output:",
+        "brief summary here",
+        "messages to summarize:",
     ]
 
     return any(indicator in content for indicator in indicators)
+
+
+def is_compaction_message(message: Dict) -> bool:
+    """
+    Detect if a message signals a compaction event (continuation after running out of context)
+
+    Compaction messages are user messages that contain the standard marker:
+    "This session is being continued from a previous conversation that ran out of context."
+    """
+    if message.get("message_type") != "user":
+        return False
+
+    content = message.get("content", "")
+
+    # Standard compaction marker
+    compaction_markers = [
+        "This session is being continued from a previous conversation that ran out of context",
+        "being continued from a previous conversation",
+    ]
+
+    return any(marker in content for marker in compaction_markers)

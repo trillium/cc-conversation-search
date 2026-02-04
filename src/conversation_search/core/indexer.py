@@ -15,12 +15,15 @@ from importlib.resources import files
 from conversation_search.core.summarization import (
     MessageSummarizer,
     is_summarizer_conversation,
-    message_uses_conversation_search
+    message_uses_conversation_search,
+    is_compaction_message,
 )
 
 
 class ConversationIndexer:
-    def __init__(self, db_path: str = "~/.conversation-search/index.db", quiet: bool = False):
+    def __init__(
+        self, db_path: str = "~/.conversation-search/index.db", quiet: bool = False
+    ):
         self.db_path = Path(db_path).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path), timeout=30.0)
@@ -38,7 +41,9 @@ class ConversationIndexer:
 
     def _init_db(self):
         """Initialize database with schema and run migrations"""
-        schema_sql = files('conversation_search.data').joinpath('schema.sql').read_text()
+        schema_sql = (
+            files("conversation_search.data").joinpath("schema.sql").read_text()
+        )
         self.conn.executescript(schema_sql)
 
         # Migration: Add is_meta_conversation if missing (for existing databases)
@@ -48,6 +53,20 @@ class ConversationIndexer:
             """)
             if not self.quiet:
                 print("  Migrated database: added is_meta_conversation column")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
+        # Migration: Add is_compaction if missing (for existing databases)
+        try:
+            self.conn.execute("""
+                ALTER TABLE messages ADD COLUMN is_compaction BOOLEAN DEFAULT FALSE
+            """)
+            # Create index for the new column
+            self.conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_is_compaction ON messages(is_compaction)
+            """)
+            if not self.quiet:
+                print("  Migrated database: added is_compaction column")
         except sqlite3.OperationalError:
             pass  # Column already exists
 
@@ -73,7 +92,9 @@ class ConversationIndexer:
                     if is_summarizer_conversation(conv_file, messages):
                         self._summarizer_project_hash = project_dir.name
                         if not self.quiet:
-                            print(f"  Detected summarizer project hash: {project_dir.name}")
+                            print(
+                                f"  Detected summarizer project hash: {project_dir.name}"
+                            )
                         return project_dir.name
                 except:
                     continue
@@ -138,53 +159,58 @@ class ConversationIndexer:
         messages = []
         conversation_meta = None
 
-        with open(file_path, 'r') as f:
+        with open(file_path, "r") as f:
             for line_num, line in enumerate(f, 1):
                 try:
                     data = json.loads(line.strip())
 
                     # First line is the summary
-                    if line_num == 1 and data.get('type') == 'summary':
+                    if line_num == 1 and data.get("type") == "summary":
                         conversation_meta = data
                         continue
 
                     # Parse message entries
-                    if 'uuid' in data and 'message' in data:
-                        message_type = data.get('type', 'unknown')
-                        if message_type not in ('user', 'assistant'):
+                    if "uuid" in data and "message" in data:
+                        message_type = data.get("type", "unknown")
+                        if message_type not in ("user", "assistant"):
                             continue
 
                         # Extract content
-                        msg_content = data['message'].get('content', '')
+                        msg_content = data["message"].get("content", "")
                         if isinstance(msg_content, list):
                             # Flatten content blocks
                             text_parts = []
                             for block in msg_content:
                                 if isinstance(block, dict):
-                                    if block.get('type') == 'text':
-                                        text_parts.append(block.get('text', ''))
-                                    elif block.get('type') == 'thinking':
+                                    if block.get("type") == "text":
+                                        text_parts.append(block.get("text", ""))
+                                    elif block.get("type") == "thinking":
                                         continue
-                                    elif block.get('type') == 'tool_use':
-                                        tool_name = block.get('name', 'unknown')
+                                    elif block.get("type") == "tool_use":
+                                        tool_name = block.get("name", "unknown")
                                         text_parts.append(f"[Tool: {tool_name}]")
                                         # Include tool input for detection (especially for Bash commands)
-                                        tool_input = block.get('input', {})
-                                        if isinstance(tool_input, dict) and 'command' in tool_input:
-                                            text_parts.append(tool_input['command'])
-                                    elif block.get('type') == 'tool_result':
+                                        tool_input = block.get("input", {})
+                                        if (
+                                            isinstance(tool_input, dict)
+                                            and "command" in tool_input
+                                        ):
+                                            text_parts.append(tool_input["command"])
+                                    elif block.get("type") == "tool_result":
                                         text_parts.append("[Tool result]")
-                            msg_content = '\n'.join(text_parts)
+                            msg_content = "\n".join(text_parts)
 
-                        messages.append({
-                            'uuid': data['uuid'],
-                            'parent_uuid': data.get('parentUuid'),
-                            'is_sidechain': data.get('isSidechain', False),
-                            'timestamp': data.get('timestamp'),
-                            'message_type': message_type,
-                            'content': msg_content,
-                            'session_id': data.get('sessionId'),
-                        })
+                        messages.append(
+                            {
+                                "uuid": data["uuid"],
+                                "parent_uuid": data.get("parentUuid"),
+                                "is_sidechain": data.get("isSidechain", False),
+                                "timestamp": data.get("timestamp"),
+                                "message_type": message_type,
+                                "content": msg_content,
+                                "session_id": data.get("sessionId"),
+                            }
+                        )
 
                 except json.JSONDecodeError as e:
                     if not self.quiet:
@@ -193,12 +219,14 @@ class ConversationIndexer:
 
         return conversation_meta, messages
 
-    def calculate_depth(self, messages: List[Dict], parent_map: Dict[str, str]) -> Dict[str, int]:
+    def calculate_depth(
+        self, messages: List[Dict], parent_map: Dict[str, str]
+    ) -> Dict[str, int]:
         """Calculate depth of each message from root"""
         depths = {}
 
         # Find roots (messages with no parent)
-        roots = [m['uuid'] for m in messages if not m['parent_uuid']]
+        roots = [m["uuid"] for m in messages if not m["parent_uuid"]]
 
         # BFS to calculate depths
         queue = [(root_uuid, 0) for root_uuid in roots]
@@ -207,13 +235,15 @@ class ConversationIndexer:
             depths[uuid] = depth
 
             # Find children
-            children = [m['uuid'] for m in messages if m['parent_uuid'] == uuid]
+            children = [m["uuid"] for m in messages if m["parent_uuid"] == uuid]
             for child_uuid in children:
                 queue.append((child_uuid, depth + 1))
 
         return depths
 
-    def _mark_ancestor_chain_to_user(self, search_message_uuid: str, msg_map: Dict, meta_uuids: set) -> None:
+    def _mark_ancestor_chain_to_user(
+        self, search_message_uuid: str, msg_map: Dict, meta_uuids: set
+    ) -> None:
         """
         Walk up the message tree from a search message to the originating user message.
 
@@ -241,21 +271,29 @@ class ConversationIndexer:
 
             # Mark this message
             meta_uuids.add(current_uuid)
-            current['is_meta_conversation'] = True
+            current["is_meta_conversation"] = True
 
             # Stop at first REAL user message (not tool results/infrastructure)
-            if current.get('message_type') == 'user':
-                content = current.get('content', '').strip()
+            if current.get("message_type") == "user":
+                content = current.get("content", "").strip()
                 # Skip system-generated user messages
-                if (not content.startswith('[Tool') and
-                    not content.startswith('<command-message>') and
-                    not content.startswith('Base directory')):
+                if (
+                    not content.startswith("[Tool")
+                    and not content.startswith("<command-message>")
+                    and not content.startswith("Base directory")
+                ):
                     break  # Found real user message
 
             # Continue walking up
-            current_uuid = current.get('parent_uuid')
+            current_uuid = current.get("parent_uuid")
 
-    def _mark_descendant_chain(self, search_message_uuid: str, children_map: Dict, msg_map: Dict, meta_uuids: set) -> None:
+    def _mark_descendant_chain(
+        self,
+        search_message_uuid: str,
+        children_map: Dict,
+        msg_map: Dict,
+        meta_uuids: set,
+    ) -> None:
         """
         Walk down from search message to mark search results and descendants.
 
@@ -293,17 +331,19 @@ class ConversationIndexer:
                 break
 
             # Check if this is a real user message (stop condition)
-            if child.get('message_type') == 'user':
-                content = child.get('content', '').strip()
+            if child.get("message_type") == "user":
+                content = child.get("content", "").strip()
                 # If it's NOT a system message, this is real follow-up work
-                if (not content.startswith('[Tool') and
-                    not content.startswith('<command-message>') and
-                    not content.startswith('Base directory')):
+                if (
+                    not content.startswith("[Tool")
+                    and not content.startswith("<command-message>")
+                    and not content.startswith("Base directory")
+                ):
                     break  # Stop before real user message
 
             # Mark and continue
             meta_uuids.add(child_uuid)
-            child['is_meta_conversation'] = True
+            child["is_meta_conversation"] = True
             current_uuid = child_uuid
 
     def _mark_meta_conversations(self, messages: List[Dict]) -> set:
@@ -321,16 +361,16 @@ class ConversationIndexer:
             Set of message UUIDs that are meta-conversations
         """
         meta_uuids = set()
-        msg_map = {m['uuid']: m for m in messages}
+        msg_map = {m["uuid"]: m for m in messages}
 
         # Build children map for downward traversal
         children_map = {}
         for message in messages:
-            parent_uuid = message.get('parent_uuid')
+            parent_uuid = message.get("parent_uuid")
             if parent_uuid:
                 if parent_uuid not in children_map:
                     children_map[parent_uuid] = []
-                children_map[parent_uuid].append(message['uuid'])
+                children_map[parent_uuid].append(message["uuid"])
 
         # Find all messages that use conversation-search
         for message in messages:
@@ -338,14 +378,16 @@ class ConversationIndexer:
                 continue
 
             # Mark search message
-            meta_uuids.add(message['uuid'])
-            message['is_meta_conversation'] = True
+            meta_uuids.add(message["uuid"])
+            message["is_meta_conversation"] = True
 
             # Walk up to originating user message
-            self._mark_ancestor_chain_to_user(message['uuid'], msg_map, meta_uuids)
+            self._mark_ancestor_chain_to_user(message["uuid"], msg_map, meta_uuids)
 
             # Walk down to mark search results
-            self._mark_descendant_chain(message['uuid'], children_map, msg_map, meta_uuids)
+            self._mark_descendant_chain(
+                message["uuid"], children_map, msg_map, meta_uuids
+            )
 
         return meta_uuids
 
@@ -372,20 +414,22 @@ class ConversationIndexer:
         meta_uuids = self._mark_meta_conversations(messages)
         if meta_uuids and not self.quiet:
             pair_count = len(meta_uuids) // 2  # Approximate number of pairs
-            print(f"  🏷️  Marking {len(meta_uuids)} meta-search messages (~{pair_count} pairs)")
+            print(
+                f"  🏷️  Marking {len(meta_uuids)} meta-search messages (~{pair_count} pairs)"
+            )
 
         # Extract project path from file location
-        project_path = file_path.parent.name.replace('-', '/')
+        project_path = file_path.parent.name.replace("-", "/")
 
         # Get session ID from first message
-        session_id = messages[0].get('session_id')
+        session_id = messages[0].get("session_id")
         if not session_id:
             if not self.quiet:
                 print(f"  No session_id found in {file_path}")
             return
 
         # Calculate depths
-        parent_map = {m['uuid']: m['parent_uuid'] for m in messages}
+        parent_map = {m["uuid"]: m["parent_uuid"] for m in messages}
         depths = self.calculate_depth(messages, parent_map)
 
         # Index conversation metadata
@@ -393,25 +437,25 @@ class ConversationIndexer:
 
         # Check if already indexed
         cursor.execute(
-            "SELECT indexed_at FROM conversations WHERE session_id = ?",
-            (session_id,)
+            "SELECT indexed_at FROM conversations WHERE session_id = ?", (session_id,)
         )
         existing = cursor.fetchone()
 
         is_update = False
         if existing:
             if not self.quiet:
-                print(f"  Already indexed at {existing['indexed_at']}, checking for new messages...")
+                print(
+                    f"  Already indexed at {existing['indexed_at']}, checking for new messages..."
+                )
 
             # Get existing message UUIDs
             cursor.execute(
-                "SELECT message_uuid FROM messages WHERE session_id = ?",
-                (session_id,)
+                "SELECT message_uuid FROM messages WHERE session_id = ?", (session_id,)
             )
-            existing_uuids = {row['message_uuid'] for row in cursor.fetchall()}
+            existing_uuids = {row["message_uuid"] for row in cursor.fetchall()}
 
             # Find new messages only
-            new_messages = [m for m in messages if m['uuid'] not in existing_uuids]
+            new_messages = [m for m in messages if m["uuid"] not in existing_uuids]
 
             if not new_messages:
                 if not self.quiet:
@@ -419,7 +463,9 @@ class ConversationIndexer:
                 return
 
             if not self.quiet:
-                print(f"  Found {len(new_messages)} new messages (total: {len(messages)})")
+                print(
+                    f"  Found {len(new_messages)} new messages (total: {len(messages)})"
+                )
 
             # Save reference to all messages for metadata update
             all_messages = messages
@@ -427,77 +473,100 @@ class ConversationIndexer:
             is_update = True
 
             # Update conversation metadata (use last message from ALL messages, not just new ones)
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE conversations
                 SET last_message_at = ?,
                     message_count = ?,
                     leaf_message_uuid = ?,
                     indexed_at = CURRENT_TIMESTAMP
                 WHERE session_id = ?
-            """, (
-                all_messages[-1]['timestamp'],
-                len(existing_uuids) + len(new_messages),
-                conv_meta.get('leafUuid') if conv_meta else None,
-                session_id
-            ))
+            """,
+                (
+                    all_messages[-1]["timestamp"],
+                    len(existing_uuids) + len(new_messages),
+                    conv_meta.get("leafUuid") if conv_meta else None,
+                    session_id,
+                ),
+            )
         else:
             # New conversation - insert metadata
-            root_message = next((m for m in messages if not m['parent_uuid']), messages[0])
+            root_message = next(
+                (m for m in messages if not m["parent_uuid"]), messages[0]
+            )
 
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO conversations (
                     session_id, project_path, conversation_file,
                     root_message_uuid, leaf_message_uuid, conversation_summary,
                     first_message_at, last_message_at, message_count
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                session_id,
-                project_path,
-                str(file_path),
-                root_message['uuid'],
-                conv_meta.get('leafUuid') if conv_meta else None,
-                conv_meta.get('summary', 'Untitled conversation') if conv_meta else None,
-                messages[0]['timestamp'],
-                messages[-1]['timestamp'],
-                len(messages)
-            ))
+            """,
+                (
+                    session_id,
+                    project_path,
+                    str(file_path),
+                    root_message["uuid"],
+                    conv_meta.get("leafUuid") if conv_meta else None,
+                    conv_meta.get("summary", "Untitled conversation")
+                    if conv_meta
+                    else None,
+                    messages[0]["timestamp"],
+                    messages[-1]["timestamp"],
+                    len(messages),
+                ),
+            )
 
         # Classify messages for tool noise filtering
         tool_noise_uuids = []
         for message in messages:
             if self.summarizer.is_tool_noise(message):
-                tool_noise_uuids.append(message['uuid'])
+                tool_noise_uuids.append(message["uuid"])
+
+        # Mark compaction messages
+        compaction_uuids = []
+        for message in messages:
+            if is_compaction_message(message):
+                compaction_uuids.append(message["uuid"])
 
         # Insert all messages in a single transaction
         try:
             for message in messages:
-                cursor.execute("""
+                cursor.execute(
+                    """
                     INSERT INTO messages (
                         message_uuid, session_id, parent_uuid, is_sidechain,
                         depth, timestamp, message_type, project_path,
                         conversation_file, full_content, is_meta_conversation,
-                        is_tool_noise
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    message['uuid'],
-                    session_id,
-                    message['parent_uuid'],
-                    message['is_sidechain'],
-                    depths.get(message['uuid'], 0),
-                    message['timestamp'],
-                    message['message_type'],
-                    project_path,
-                    str(file_path),
-                    message['content'],
-                    message.get('is_meta_conversation', False),
-                    message['uuid'] in tool_noise_uuids
-                ))
+                        is_tool_noise, is_compaction
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (
+                        message["uuid"],
+                        session_id,
+                        message["parent_uuid"],
+                        message["is_sidechain"],
+                        depths.get(message["uuid"], 0),
+                        message["timestamp"],
+                        message["message_type"],
+                        project_path,
+                        str(file_path),
+                        message["content"],
+                        message.get("is_meta_conversation", False),
+                        message["uuid"] in tool_noise_uuids,
+                        message["uuid"] in compaction_uuids,
+                    ),
+                )
 
             # Commit once at the end
             self.conn.commit()
 
             if tool_noise_uuids and not self.quiet:
                 print(f"  Marked {len(tool_noise_uuids)} messages as tool noise")
+
+            if compaction_uuids and not self.quiet:
+                print(f"  Marked {len(compaction_uuids)} messages as compaction events")
 
             if not self.quiet:
                 if is_update:
@@ -526,6 +595,7 @@ class ConversationIndexer:
                 if not self.quiet:
                     print(f"  Error indexing {file_path}: {e}")
                     import traceback
+
                     traceback.print_exc()
 
         if not self.quiet:
@@ -539,15 +609,26 @@ class ConversationIndexer:
 def main():
     import argparse
 
-    parser = argparse.ArgumentParser(description='Index Claude Code conversations')
-    parser.add_argument('--days', type=int, default=1,
-                       help='Index conversations from last N days (default: 1)')
-    parser.add_argument('--all', action='store_true',
-                       help='Index all conversations regardless of age')
-    parser.add_argument('--no-extract', action='store_true',
-                       help='Skip smart extraction (store only raw content)')
-    parser.add_argument('--db', default='~/.conversation-search/index.db',
-                       help='Path to SQLite database')
+    parser = argparse.ArgumentParser(description="Index Claude Code conversations")
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=1,
+        help="Index conversations from last N days (default: 1)",
+    )
+    parser.add_argument(
+        "--all", action="store_true", help="Index all conversations regardless of age"
+    )
+    parser.add_argument(
+        "--no-extract",
+        action="store_true",
+        help="Skip smart extraction (store only raw content)",
+    )
+    parser.add_argument(
+        "--db",
+        default="~/.conversation-search/index.db",
+        help="Path to SQLite database",
+    )
 
     args = parser.parse_args()
 
@@ -561,5 +642,5 @@ def main():
         indexer.close()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
